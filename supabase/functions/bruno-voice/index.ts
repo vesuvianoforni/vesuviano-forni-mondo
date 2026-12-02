@@ -1,7 +1,7 @@
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { z } from 'npm:zod@3';
-import { outboundLanguage, assistantConfig, callAllowed, timezoneFromPhone, e164, FROM_NUMBER, nextCallStatus, callOutcomeCode, Proposal, PlanProposal, planNextStep, isHoursBlock, AnyToolRequest, verifyTelnyx, voiceTools, inboundLanguage, INBOUND_HANDOVER_POLICY, InboundVariables, inboundAssistantConfig, inboundExtraTools, inboundRoutingTexml, DEFAULT_TRANSFER_NUMBER } from './domain.ts';
+import { outboundLanguage, outboundGreeting, assistantConfig, callAllowed, timezoneFromPhone, e164, FROM_NUMBER, nextCallStatus, callOutcomeCode, Proposal, PlanProposal, planNextStep, isHoursBlock, AnyToolRequest, verifyTelnyx, voiceTools, inboundLanguage, INBOUND_HANDOVER_POLICY, InboundVariables, inboundAssistantConfig, inboundExtraTools, inboundRoutingTexml, DEFAULT_TRANSFER_NUMBER } from './domain.ts';
 import { AnalyzedEvent, analyzedMatches, RecordingCallback, spokenTranscript } from './results-domain.ts';
 import { processResults, queueResults } from './results.ts';
 import { welcomeTick, ensureWelcomeTemplates } from './welcome.ts';
@@ -53,7 +53,7 @@ async function dial(admin: any, settings: any, url: string, call: any, lead: any
     const callback = `${url}/functions/v1/bruno-voice?callback=1&call_id=${call.id}`;
     const result = await telnyx(`/texml/ai_calls/${settings.application_id}`, 'POST', {
       From: FROM_NUMBER, To: call.destination, AIAssistantId: settings.assistant_id,
-      AIAssistantDynamicVariables: { call_language: outboundLanguage(call.language).name, call_greeting: outboundLanguage(call.language).greeting, vesuviano_call_id: call.id, call_objective: call.objective, call_type: call.call_type, call_instructions: call.instructions || 'none', customer_context: JSON.stringify({ ...lead, messages: recent.map((m: any) => ({ ...m, body: m.body.slice(0, 800) })) }) },
+      AIAssistantDynamicVariables: { call_language: outboundLanguage(call.language).name, call_greeting: outboundGreeting(call.language, lead.contact_name), vesuviano_call_id: call.id, call_objective: call.objective, call_type: call.call_type, call_instructions: call.instructions || 'none', customer_context: JSON.stringify({ ...lead, messages: recent.map((m: any) => ({ ...m, body: m.body.slice(0, 800) })) }) },
       StatusCallback: callback, StatusCallbackMethod: 'POST', StatusCallbackEvent: 'initiated ringing answered completed no-answer busy canceled failed analyzed',
       Record: true, RecordingChannels: 'dual', RecordingTrack: 'both', SendRecordingUrl: true,
       RecordingStatusCallback: `${url}/functions/v1/bruno-voice?recording=1&call_id=${call.id}`, RecordingStatusCallbackMethod: 'POST', RecordingStatusCallbackEvent: 'completed absent',

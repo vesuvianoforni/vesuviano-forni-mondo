@@ -169,3 +169,10 @@ Deno.test('direct request for Gennaro transfers without asking questions first',
   const src = await Deno.readTextFile(new URL('./domain.ts', import.meta.url));
   if (!src.includes('do NOT ask their name, reason, project or any other question first')) throw new Error('missing direct-transfer rule');
 });
+
+import { outboundGreeting } from './domain.ts';
+Deno.test('outbound greeting asks for the customer by name first', () => {
+  const g = outboundGreeting('it', 'Marco Rossi');
+  if (!g.startsWith('Salve, parlo con Marco Rossi? Sono Bruno di Vesuviano Forni')) throw new Error(g);
+  if (outboundGreeting('en', '') !== outboundGreeting('en', null)) throw new Error('fallback');
+});
