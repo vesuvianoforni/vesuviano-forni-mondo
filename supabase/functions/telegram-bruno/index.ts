@@ -234,7 +234,8 @@ Deno.serve(async (req) => {
     for (const t of (n.tg_messages ?? []) as { chat_id: number; message_id: number }[]) await tg('editMessageText', { chat_id: t.chat_id, message_id: t.message_id, text, parse_mode: 'HTML', disable_web_page_preview: true, reply_markup });
   }
   const msgKb = (id: number, leadId: string, channel = 'all'): Kb => ({ inline_keyboard: [[{ text: '💡 Suggerisci risposta', callback_data: `sug:${id}` }, openBtn(leadId)], [{ text: channel === 'email' ? '📧 Apri Mail' : '💬 Apri Chat', url: communicationUrl(leadId, channel) }], [{ text: '⏰ Rimanda 2h', callback_data: `snz:${id}` }, { text: '✅ Gestito', callback_data: `done:${id}` }]] });
-  const leadKb = (id: number, leadId: string): Kb => ({ inline_keyboard: [[{ text: '🎯 Qualifica', callback_data: `q:${id}` }, { text: '✉️ Primo messaggio', callback_data: `f:${id}` }], [openBtn(leadId), { text: '✅ Gestito', callback_data: `done:${id}` }]] });
+  // Owner decision: every new lead asks the group whether Bruno should call; only a staff tap dials.
+  const leadKb = (id: number, leadId: string): Kb => ({ inline_keyboard: [[{ text: '📞 Sì, chiami Bruno', callback_data: `bc:${id}` }, { text: '🙅 No', callback_data: `bn:${id}` }], [{ text: '🎯 Qualifica', callback_data: `q:${id}` }, { text: '✉️ Primo messaggio', callback_data: `f:${id}` }], [openBtn(leadId), { text: '✅ Gestito', callback_data: `done:${id}` }]] });
   const callKb = (id: number, leadId: string): Kb => ({ inline_keyboard: [
     [{ text: '💡 Proponi prossimo passo', callback_data: `next:${id}` }, openBtn(leadId)],
     [{ text: '📞 Dial', url: `https://vesuvianoforni.com/erp/dial?lead=${leadId}` }, { text: '💬 Chat', url: communicationUrl(leadId, 'all') }, { text: '📧 Mail', url: communicationUrl(leadId, 'email') }],
@@ -259,7 +260,7 @@ Deno.serve(async (req) => {
     const { count: offers } = await admin.from('commercial_offers').select('id', { count: 'exact', head: true }).eq('lead_id', lead.id).in('status', OPEN_OFFERS);
     if (n.kind === 'lead') {
       const { data: src } = await admin.from('leads').select('source,notes').eq('id', lead.id).maybeSingle();
-      return { lead, text: card({ icon: '🆕', type: 'Nuovo lead', pri: 'alta', lead, body: [[lead.phone, lead.email].filter(Boolean).map(esc).join(' · ') || 'nessun contatto', src?.source ? `Fonte: ${esc(src.source)}` : '', src?.notes ? `«${esc(cut(src.notes, 400))}»` : ''].filter(Boolean), context: leadContext(lead) }) };
+      return { lead, text: card({ icon: '🆕', type: 'Nuovo lead', pri: 'alta', lead, body: [[lead.phone, lead.email].filter(Boolean).map(esc).join(' · ') || 'nessun contatto', src?.source ? `Fonte: ${esc(src.source)}` : '', src?.notes ? `«${esc(cut(src.notes, 400))}»` : '', lead.phone ? '\n❓ <b>Vuoi che venga chiamato da Bruno AI?</b>' : ''].filter(Boolean), context: leadContext(lead) }) };
     }
     const { data: m } = await admin.from('crm_messages').select('channel,body,subject,sender,created_at,metadata').eq('id', n.message_id).maybeSingle();
     if (!m) return null;
@@ -408,6 +409,30 @@ Deno.serve(async (req) => {
             const text = res.ok ? card({ icon: '✅', type: 'Esito azione', body: [esc(out.text)], context: [`Approvata da ${esc(who)} alle ${at}`] }) : card({ icon: '⚠️', type: 'Errore', body: [esc(out.error ?? res.status), 'Controlla nell\'ERP prima di riprovare.'] });
             await admin.from('telegram_bruno_messages').insert({ chat_id: chatId, role: 'assistant', content: res.ok ? String(out.text) : `Errore: ${out.error ?? res.status}` });
             await html(chatId, text);
+          } finally { await signOut(token); }
+          return;
+        }
+        const bm = cb.data.match(/^(bc|bn):(\d+)$/);
+        if (bm) {
+          const label = bm[1] === 'bc' ? `Chiamata Bruno richiesta da ${who}` : `Nessuna chiamata Bruno (${who})`;
+          // Atomic claim: a second tap or a second member never dials twice.
+          const { data: n } = await admin.from('telegram_notifications').update({ handled_at: new Date().toISOString(), handled_by: label }).eq('id', Number(bm[2])).eq('kind', 'lead').is('handled_at', null).select('*').maybeSingle();
+          if (!n) return answer('Decisione già presa per questo lead');
+          const c = await buildCard(n);
+          const done = (stamp: string) => c ? editAll(n, `${c.text.replace(/\n❓ <b>Vuoi che venga chiamato da Bruno AI\?<\/b>/, '')}\n\n${stamp}`, { inline_keyboard: [[openBtn(n.lead_id)]] }) : Promise.resolve();
+          if (bm[1] === 'bn') { await answer('Ok, nessuna chiamata'); return done(`🙅 <i>Nessuna chiamata Bruno · ${esc(who)} alle ${at}</i>`); }
+          await answer('Avvio la chiamata di Bruno…');
+          const token = await session(userId);
+          try {
+            const voice = (body: unknown) => fetch(`${url}/functions/v1/bruno-voice`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, apikey: anon, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            const pr = await voice({ action: 'propose', lead_id: n.lead_id, call_type: 'qualifica', objective: 'Primo contatto con un nuovo lead: presentarsi, capire il progetto (domestico o professionale, attività, alimentazione, misura, finitura, consegna, tempi) e raccogliere le informazioni per il preventivo. Nessun prezzo.' });
+            const po = await pr.json().catch(() => ({}));
+            const callId = po?.proposal?.id;
+            const ar = callId ? await voice({ action: 'approve', call_id: callId }) : null;
+            const ao = ar ? await ar.json().catch(() => ({})) : po;
+            if (ar?.ok) return done(`📞 <i>Bruno sta chiamando (richiesta di ${esc(who)} alle ${at}). Il riepilogo arriverà qui a fine chiamata.</i>`);
+            if (!ar) await admin.from('telegram_notifications').update({ handled_at: null, handled_by: null }).eq('id', n.id);
+            await html(chatId, card({ icon: '⚠️', type: 'Chiamata Bruno non partita', body: [esc(ao?.error ?? 'Errore sconosciuto'), ar ? 'Controlla nell\'ERP prima di riprovare: non richiamo da solo.' : 'Puoi riprovare dal pulsante quando possibile.'] }));
           } finally { await signOut(token); }
           return;
         }
